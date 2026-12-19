@@ -1,0 +1,62 @@
+name: Actualizar catálogos Rey Pelis
+on:
+  workflow_dispatch:
+    inputs:
+      completo:
+        description: Reconstruir catálogo completo
+        type: boolean
+        default: false
+  schedule:
+    - cron: '18 */6 * * *'
+    - cron: '37 4 * * 0'
+  push:
+    branches: [main]
+    paths: ['herramientas/reypelis/**', '.github/workflows/reypelis.yml']
+  pull_request:
+    paths: ['herramientas/reypelis/**', '.github/workflows/reypelis.yml']
+permissions:
+  contents: read
+concurrency:
+  group: reypelis-catalogos
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probar el generador
+        working-directory: herramientas/reypelis
+        run: python3 -m unittest discover -s tests -v
+  publicar:
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar catálogos anteriores
+        run: |
+          mkdir -p anteriores
+          if gh release view reypelis-catalogos >/dev/null 2>&1; then
+            gh release download reypelis-catalogos --pattern peliculas.json --dir anteriores || true
+            gh release download reypelis-catalogos --pattern series.json --dir anteriores || true
+          fi
+      - name: Generar y validar los dos catálogos
+        env:
+          COMPLETO: ${{ inputs.completo || github.event.schedule == '37 4 * * 0' }}
+        shell: bash
+        run: |
+          args=(--destino catalogos --anteriores anteriores)
+          if [ "$COMPLETO" = true ]; then args+=(--completo); fi
+          python3 herramientas/reypelis/generar_catalogos.py "${args[@]}"
+      - name: Publicar el release separado
+        run: |
+          if ! gh release view reypelis-catalogos >/dev/null 2>&1; then
+            gh release create reypelis-catalogos --latest=false --title 'Rey Pelis · Catálogos' --notes 'Fichas públicas sin sesiones ni enlaces temporales de reproducción.'
+          fi
+          gh release upload reypelis-catalogos catalogos/peliculas.json catalogos/series.json --clobber
